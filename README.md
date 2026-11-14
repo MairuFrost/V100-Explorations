@@ -1,10 +1,10 @@
 # V100 Explorations
 
-I bought some V100s. This repo is me posting my findings with V100s.
+Findings from testing Tesla V100 32GB PCIe cards.
 
-These are pre-fine-tuning results, not best results, posted as-is before any fine tuning is done. Numbers are only what I actually measured on my own V100 hardware, or clearly marked as other people's reported V100 numbers.
+These are pre-fine-tuning results, not best results, posted as-is before any fine tuning is done. Numbers are only what was actually measured on the hardware below, or clearly marked as other people's reported V100 numbers.
 
-## My Hardware
+## Hardware
 
 | Item | Value |
 | --- | --- |
@@ -42,11 +42,78 @@ Caps barely hurt decode, because decode sits well below cap. Cards were returned
 
 ## Image and Video Generation Power
 
-I was unable to get power usage results with image and video generation.
+Measured Nov 14, 2026, on MiniMax H3 video generation (setup in the H3 section below).
 
-Multiple measurement shapes were tried, none gave a clean, sustained run. No power percentage for image / video generation is published here, and none should be quoted from this repo until a clean run exists.
+Same 39-frame clip, PDMD 4-step, single GPU, fp16-fix patch active. All four caps ran clean, no failures, no OOMs, outputs verified identical (same file size, 187,200 bytes).
 
-No sustained GPU power numbers were taken during my Wan tea test Oct 31, 2026, either.
+| Power Cap | Total Time | Change |
+| --- | --- | --- |
+| 250W | 160.0 s | - |
+| 200W | 160.0 s | 0% slower |
+| 150W | 160.0 s | 0% slower |
+| 100W | 180.0 s | 12.5% slower |
+
+H3 draws \~67–87W average with brief spikes, so the 200W and 150W caps never bind. Cards were returned to 250W after the bench.
+
+39-frame clip only; longer clips untested.
+
+No sustained GPU power numbers were taken during the Wan tea test Oct 31, 2026, either.
+
+## MiniMax H3 Video Generation
+
+| Item | Value |
+| --- | --- |
+| ComfyUI | 0.35.2, PyTorch 2.10.0+cu128, driver 580 |
+| Weights | H3 INT8 ConvRot, \~20GB |
+| Render | 864x480, 24fps, 20 steps, seed 424242, rainy-alley clip |
+| Clip sizes | 39 frames = 1.625 s, 192 frames = 8 s |
+| License | MiniMax H3 Community License; local use under a Student/Personal authorization, commercial license not yet filed |
+
+### MultiStream (multi-GPU split), Nov 13
+
+ComfyUI-H3-MultiStream, ComfyUI upgraded 0.31.1 to 0.35.2 for it. PyTorch kept at 2.10.0+cu128 (newer drops sm_70).
+
+| Clip | Single GPU | Split (2 GPUs) | Speedup |
+| --- | --- | --- | --- |
+| 39 frames | 759 s | 506 s | 1.50x, pixel-identical (SSIM 1.0, audio byte-identical) |
+| 192 frames, LLMs off | 3,840.2 s (64:00) | 2,000.1 s (33:20) | 1.92x, pixel-identical (SSIM 1.0, audio MD5 identical) |
+
+192-frame runs OOM'd with the LLMs loaded; retest ran with LLMs off.
+
+### PDMD 4-step LoRA, Nov 14
+
+PDMD (Projected Distribution Matching Distillation, ByteDance + UC San Diego, arXiv 2609.35768) — a LoRA trained to do in 4 steps what the base model does in 20. Kijai's `minimax_h3_pdmd_4step_lora_avg_rank_57_bf16.safetensors`, FL2VA only, no Ref2VA version.
+
+| Run | Time | Change |
+| --- | --- | --- |
+| 20-step baseline, 39 frames | 759 s | - |
+| PDMD 4-step, 39 frames | 170.0 s | 4.5x faster |
+
+Audio fine by objective measures (levels, no gaps, no clipping); not judged by ear.
+
+### fp16-fix patch, Nov 14
+
+Amduraznak/minimax-h3-fp16-fix, installed with a snapshot kept (`comfyui-before-fp16fix-20261114`). It forces overflow-prone layers to FP32 while the rest runs on FP16 tensor cores, fixing the slow FP32 fallback H3 uses on pre-BF16 GPUs. Tested only against ComfyUI 0.30.0 by its author; installed here on 0.35.2 with no breakage.
+
+| Run | Time | Change |
+| --- | --- | --- |
+| PDMD 4-step, 39 frames, no patch | 170.0 s | - |
+| PDMD 4-step, 39 frames, patch | 160.0 s | 1.06x total, sampling itself 1.39x faster (9.45 to 6.80 s/it) |
+
+Output differs from the fp32 path (SSIM 0.803, PSNR 22.26 dB) — same scene, no corruption, no black frames, audio fine. Split runs with the patch untested.
+
+### End-to-end community pipeline, Nov 14
+
+PDMD 4-step generation at 864x480, latent upscale 2x, tiled refine, decode — all local, no MiniMax API.
+
+| Item | Value |
+| --- | --- |
+| Total time, 39 frames | 480.0 s (generation \~170 s, tiled refine \~250 s, VAE decode + save \~60 s) |
+| Output | 1728x960, 1.625 s, h264+AAC |
+| Audio | Survives intact, identical levels to the 4-step run (audio latent carried through untouched) |
+| Peak VRAM during refine | \~30.6/32.7 GB on GPU0 — close to the edge, no OOM |
+
+2D weights don't load in this node (Conv3d-only); bilinear used instead. 3D weights, or LBH's own node pack, would use them.
 
 ## V100 Benchmarks, Oct 23 Round-2
 
@@ -172,7 +239,7 @@ Do not copy or attribute these numbers as native hardware measurements. They rep
 | --- | --- | --- | --- | --- |
 | ReVolta | vLLM-based server for 4x Tesla V100 SM70 | Qwen3.8 Flash-Next AWQ / NVFP4, 512K context, MTP or DFlash2 | DFlash2 201 tok/s English code vs 163 tok/s MTP4, 1.23x | https://github.com/Leonccaa/ReVolta |
 | sFNX, by johnfink8 | Custom CUDA engine, MIT, PCIe Gen3, no NVLink, custom CUDA-graph ring instead of NCCL | Qwen3.8 Flash-Next, 3x V100 32GB | 382 tok/s reported, 367-382 code-edit, 200-229 new code, 139 prose at temp 1.0 | Link to be added from the author's repo directly, not guessed here |
-| llama.cpp | Primary engine for llama-swap | Qwen3.8-27B and Glimmer | Used for my Q6 bench above | Upstream llama.cpp repo |
+| llama.cpp | Primary engine for llama-swap | Qwen3.8-27B and Glimmer | Used for the Q6 bench above | Upstream llama.cpp repo |
 
 ## Current Status
 
@@ -180,8 +247,10 @@ Do not copy or attribute these numbers as native hardware measurements. They rep
 | --- | --- |
 | Qwen Q4 Production Node | Live at 65.6 tok/s |
 | Qwen Q6 Speculative Branch | Live at 53.96 tok/s via draft2 |
-| Video / Image Power | Unable to get results, see above |
+| Video / Image Power | Measured Nov 14, 2026, see H3 power table above |
+| H3 Video Pipeline | Local only, PDMD 4-step + latent upscale + refine, 1728x960 in 480 s, no MiniMax API needed |
+| H3 fp16-fix Patch | Installed Nov 14, snapshot kept, split runs untested |
 
 ## Attribution
 
-If you reuse a fork, driver, kernel, or model from above, link the original repo and author in your own post, do not copy their numbers as your own measurements. My numbers are labeled measured above, theirs are labeled reported / vendor.
+When reusing a fork, driver, kernel, or model from above, link the original repo and author; do not copy their numbers as if they were measured here. Numbers here are labeled measured above; theirs are labeled reported / vendor.
