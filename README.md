@@ -250,3 +250,67 @@ Do not copy or attribute these numbers as native hardware measurements. They rep
 | Video / Image Power | Measured Nov 14, 2026, see H3 power table above |
 | H3 Video Pipeline | Local only, PDMD 4-step + latent upscale + refine, 1728x960 in 480 s, no MiniMax API needed |
 | H3 fp16-fix Patch | Installed Nov 14, snapshot kept, split runs untested |
+
+## December 2026: Five Cards on a PCIe Switch
+
+  The rig grew. Five Teslas now hang off one PLX88096 PCIe switch card: three V100 PCIe 16GB cards and two PG500-216 32GB cards, 112 GB of VRAM in total. An RTX 2060 runs the display and is in none of these tests. Every December number below was measured with all five Teslas capped at 100W, driver 580.159.03, kernels 7.0.14-23-pve (Dec 9) and 6.14.11-9-pve (Dec 10).
+
+### Method note: full context per user
+
+  The first serving tests pooled one context window across every slot, so at 16 users each person actually had a sixteenth of the pool. Those numbers are not quoted here. Every serving number below gives each user the full stated context. Requests were identical (34-token prompt, 256 tokens out, temperature 0.7) and fired simultaneously; speeds are per user in tokens per second.
+
+### Per-card burst, gpt-oss-20b
+
+  One copy of gpt-oss-20b MXFP4 per card, llama-bench:
+
+| Test | Per card |
+| --- | --- |
+| Prefill, pp512 | 1,674 to 1,748 tok/s |
+| Decode, tg128 | 101 to 110 tok/s |
+
+### Full-context serving, llama.cpp v1.1.0
+
+| Model | Shape | 1 user | 2 users | 4 users | 8 users |
+| --- | --- | --- | --- | --- | --- |
+| gpt-oss-120b MXFP4 | 1 instance, 4 slots x 131,072 | 80.7 | 66.7 | 44.5 | not run |
+| gpt-oss-20b MXFP4 | 1 instance, 8 slots x 131,072 | 110.9 | 91.8 | 60.5 | 35.2 |
+| Qwen3.8-27B Q4_K_M, MTP on | 1 instance, 4 slots x 262,144 | 44.6 | 34 | 23.4 | not run |
+
+  Full context cost gpt-oss roughly 10 to 15 percent against the pooled shape at the same headcount. The 27B showed no cost. Split across two instances, the 27B carried 6 full-context users on this box.
+
+### Qwen4-35B-A3B on 1Cat-vLLM 1.6.0, NVFP4 checkpoint
+
+| Layout | Cap | 1 user | 2 users | 4 users | 8 users |
+| --- | --- | --- | --- | --- | --- |
+| TP2, 32GB pair | 262,144 | 66.9 | 63.4 | 52.2 | 37.9 |
+| TP2, 32GB pair | 1,048,576 | 83.9 | 63.6 | 52.6 | 38.6 |
+| TP4, peer-to-peer blocked | 262,144 | 33.7 | 32.4 | 27.5 | 21.1 |
+| TP4, routing fixed | 262,144 | 52.1 | 46.0 | 41.4 | 35.0 |
+
+  The 1M cap is the model's native context. It cost nothing at 2, 4, and 8 users; the solo run varied between boots. At a full 1M each, the KV pool (15.05 GiB per card) holds 2.55 conversations; in normal use, where contexts grow from zero, the pool is about 2.67M tokens shared.
+
+  The same model as a Q4_K_M GGUF on llama.cpp v1.1.1 loads and runs, but slowly: 15.8, 13.2, and 9.7 tok/s at 1, 2, and 4 users in the same full-context shape. On this hardware the engine is the difference, not the cards.
+
+### The routing find: ACS redirect was eating peer-to-peer
+
+  Symptom: with peer-to-peer left enabled, the engine hung at startup. With it disabled, four cards were slower than two.
+
+  nvidia-smi topo reported peer-to-peer OK between every pair of cards, and that report was true at the level it measures. The block was one level up: ACS redirect bits were set on every bridge port on the GPU path, both CPU root ports and all PLX switch ports, so peer traffic was redirected up to the root complex instead of crossing the switch.
+
+  Fix: clear the ACS redirect bits at runtime (setpci, 18 ports). No BIOS change. A boot service reapplies the clear, and it has survived real reboots since.
+
+  Result: TP4 gained 42 to 66 percent per user depending on the rung (table above), and the startup hang is gone. TP2 was unchanged within noise (66.9 solo before, 62.9 after). One caveat: the before and after TP4 runs booted different kernels, 7.0.14 before and 6.14 after.
+
+### Expert parallel for Qwen4, patched in
+
+  Stock 1Cat-vLLM refused expert parallel for the SM70 NVFP4 MoE path at startup. The patch was written for it; the patched engine boots and serves. Correctness was checked by scoring a fixed 290-token text under both layouts: the patched layout drifts from the two-card layout by a mean of 0.073 in absolute logprob, while two unmodified stock layouts drift from each other by 0.0761. The patched layout sits inside stock noise.
+
+| Layout | 1 user | 2 users | 4 users | 8 users |
+| --- | --- | --- | --- | --- |
+| EP4 | 26.6 | 23.0 | 19.5 | 18.5 |
+
+  Expert parallel is the slowest of the three layouts at every rung. Its value is fit, not speed: it is the layout that lets a much larger MoE spread across cards at all. Submitted upstream as PRs 1818 and 1819 against 1CatAI/1Cat-vLLM.
+
+### Negative result: FP16 n-gram table
+
+  Qwen4 stores its n-gram lookup table in FP8. A copy of the checkpoint was converted to FP16 table storage (about 41 GB against 20.5 GB) and measured the output drift the same way: a mean of 0.0609, the same size as changing layouts. The table's storage precision is not the dominant noise term. The FP16 table stays an option, not a fix.
