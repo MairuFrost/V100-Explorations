@@ -250,7 +250,3 @@ Do not copy or attribute these numbers as native hardware measurements. They rep
 | Video / Image Power | Measured Nov 14, 2026, see H3 power table above |
 | H3 Video Pipeline | Local only, PDMD 4-step + latent upscale + refine, 1728x960 in 480 s, no MiniMax API needed |
 | H3 fp16-fix Patch | Installed Nov 14, snapshot kept, split runs untested |
-
-## Attribution
-
-When reusing a fork, driver, kernel, or model from above, link the original repo and author; do not copy their numbers as if they were measured here. Numbers here are labeled measured above; theirs are labeled reported / vendor.
