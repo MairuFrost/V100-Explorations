@@ -2,7 +2,7 @@
 
 Findings from testing Tesla V100 32GB PCIe cards.
 
-These are pre-fine-tuning results, not best results, posted as-is before any fine tuning is done. Numbers are only what was actually measured on the hardware below, or clearly marked as other people's reported V100 numbers.
+  These are pre-fine-tuning results, not best results, posted as-is before any fine tuning is done. Numbers are only what was actually measured on the hardware below, or clearly marked as other people's reported V100 numbers.
 
 ## Hardware
 
